@@ -5,10 +5,14 @@ export async function requireSession(req: Request, res: Response, next: NextFunc
   try {
     const check = await resolveRequestSession(req, "WEB");
     if (!check.ok) {
-      const signedOut = check.reason === "none" || check.reason === "revoked";
-      const status = signedOut ? 401 : denialStatusCode(check.reason);
-      const error = signedOut ? "Sign in to change the library." : denialMessage(check.reason, "WEB");
-      res.status(status).json({ success: false, error });
+      if (check.reason === "none" || check.reason === "revoked") {
+        res.status(401).json({ success: false, error: "Sign in to change the library." });
+        return;
+      }
+      res.status(denialStatusCode(check.reason)).json({
+        success: false,
+        error: denialMessage(check.reason, "WEB"),
+      });
       return;
     }
     res.locals.session = check.session;
