@@ -18,6 +18,50 @@ jest.unstable_mockModule("../api/includes/auth/mail.ts", () => ({
   sendLoginCode,
 }));
 
+type StoredUser = {
+  id: string;
+  type: string;
+  firstname: string;
+  lastname: string;
+  enabled: number;
+  email: string;
+  hash: string;
+};
+
+const users = new Map<string, StoredUser>();
+
+function allowKeeper(extra: Partial<StoredUser> = {}) {
+  users.set("keeper@example.com", {
+    id: "user-1",
+    type: "WEB",
+    firstname: "",
+    lastname: "",
+    enabled: 1,
+    email: "keeper@example.com",
+    hash: "",
+    ...extra,
+  });
+}
+
+jest.unstable_mockModule("../api/includes/good_cursor.ts", () => ({
+  goodCursor: {
+    getOne: async (_model: unknown, _params: unknown, criteria: { email?: string }) => {
+      const user = criteria?.email ? users.get(criteria.email) : undefined;
+      return user ? [{ ...user }] : [];
+    },
+    update: async (_model: unknown, values: Partial<StoredUser>, criteria: { email?: string }) => {
+      const email = criteria?.email ?? "";
+      const user = users.get(email);
+      if (!user) return [];
+      const next = { ...user, ...values };
+      if ("hash" in values) next.hash = values.hash ?? "";
+      users.set(email, next);
+      return [{ id: user.id }];
+    },
+    buildNestedQuery: (sql: string) => ({ type: "sql", value: sql }),
+  },
+}));
+
 const { auth } = await import("../api/auth.ts");
 
 function testApp() {
@@ -29,6 +73,8 @@ function testApp() {
 
 beforeEach(() => {
   resetLoginCodes();
+  users.clear();
+  allowKeeper();
   sendLoginCode.mockReset();
   sendLoginCode.mockImplementation(async () => undefined);
   delete process.env.AUTH_ALLOWED_EMAILS;
@@ -81,7 +127,7 @@ describe("email code", () => {
     const verified = await request(app).post("/api/auth/code/verify").send({ email: "keeper@example.com", code });
 
     expect(verified.status).toBe(200);
-    expect(verified.body.data).toEqual({ email: "keeper@example.com", name: "keeper" });
+    expect(verified.body.data).toEqual({ email: "keeper@example.com", name: "keeper", type: "WEB" });
     const cookie = verified.headers["set-cookie"]?.[0] ?? "";
     const token = /hymn_session=([^;]+)/.exec(cookie)?.[1];
     expect(readSession(decodeURIComponent(token ?? ""))?.email).toBe("keeper@example.com");
@@ -523,6 +569,92 @@ describe("session", () => {
     expect(cookie).toContain("HttpOnly");
     expect(cookie).toContain("SameSite=Lax");
     expect(cookie).not.toContain("Secure");
+  });
+});
+
+describe("account roles", () => {
+  const app = testApp();
+
+  it("locks an inactive account", async () => {
+    allowKeeper({ type: "INACTIVE" });
+    const response = await request(app).post("/api/auth/code").send({ email: "keeper@example.com" });
+
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe("This account is locked.");
+    expect(sendLoginCode).not.toHaveBeenCalled();
+  });
+
+  it("keeps a mobile account off the desk", async () => {
+    allowKeeper({ type: "MOBILE" });
+    const response = await request(app).post("/api/auth/code").send({ email: "keeper@example.com" });
+
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe("This account is for the mobile app.");
+  });
+
+  it("signs a mobile account into the mobile app", async () => {
+    allowKeeper({ type: "MOBILE" });
+    const sent = await request(app).post("/api/auth/code").send({ email: "keeper@example.com", client: "MOBILE" });
+    const code = sendLoginCode.mock.calls.at(-1)?.[1];
+    const verified = await request(app).post("/api/auth/code/verify").send({
+      email: "keeper@example.com",
+      code,
+      client: "MOBILE",
+    });
+
+    expect(sent.status).toBe(200);
+    expect(verified.status).toBe(200);
+    expect(verified.body.data.type).toBe("MOBILE");
+  });
+
+  it("lets an admin open the desk", async () => {
+    allowKeeper({ type: "ADMIN", firstname: "Ada", lastname: "Keeper" });
+    await request(app).post("/api/auth/code").send({ email: "keeper@example.com" });
+    const code = sendLoginCode.mock.calls.at(-1)?.[1];
+    const verified = await request(app).post("/api/auth/code/verify").send({ email: "keeper@example.com", code });
+
+    expect(verified.status).toBe(200);
+    expect(verified.body.data).toMatchObject({ name: "Ada Keeper", type: "ADMIN" });
+  });
+
+  it("rejects a session after the stored hash is cleared", async () => {
+    await request(app).post("/api/auth/code").send({ email: "keeper@example.com" });
+    const code = sendLoginCode.mock.calls.at(-1)?.[1];
+    const verified = await request(app).post("/api/auth/code/verify").send({ email: "keeper@example.com", code });
+    const cookie = verified.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    const account = users.get("keeper@example.com");
+    if (account) account.hash = "";
+
+    const session = await request(app).get("/api/auth/session").set("Cookie", cookie);
+
+    expect(session.status).toBe(401);
+    expect(session.body.error).toBe("Sign in to open the desk.");
+  });
+
+  it("locks a live session when the account is disabled", async () => {
+    await request(app).post("/api/auth/code").send({ email: "keeper@example.com" });
+    const code = sendLoginCode.mock.calls.at(-1)?.[1];
+    const verified = await request(app).post("/api/auth/code/verify").send({ email: "keeper@example.com", code });
+    const cookie = verified.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    const account = users.get("keeper@example.com");
+    if (account) account.enabled = 0;
+
+    const session = await request(app).get("/api/auth/session").set("Cookie", cookie);
+
+    expect(session.status).toBe(403);
+    expect(session.body.error).toBe("This account is locked.");
+  });
+
+  it("clears the stored hash on logout", async () => {
+    await request(app).post("/api/auth/code").send({ email: "keeper@example.com" });
+    const code = sendLoginCode.mock.calls.at(-1)?.[1];
+    const verified = await request(app).post("/api/auth/code/verify").send({ email: "keeper@example.com", code });
+    const cookie = verified.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+
+    const response = await request(app).post("/api/auth/logout").set("Cookie", cookie);
+
+    expect(response.status).toBe(200);
+    expect(users.get("keeper@example.com")?.hash).toBe("");
   });
 });
 

@@ -2,14 +2,19 @@ import express from "express";
 import request from "supertest";
 import { jest } from "@jest/globals";
 import type { Router } from "express";
-import { signSession } from "../api/includes/auth/session.ts";
+import { sessionHash, signSession } from "../api/includes/auth/session.ts";
 import { isWebp } from "../api/includes/bucket.ts";
 
 type Row = Record<string, unknown> & { id: string };
 
 const store = new Map<string, Row>();
+const users = new Map<string, Row>();
 const getAll = jest.fn(async () => [...store.values()]);
 const getOne = jest.fn(async (_model: unknown, _params: unknown, criteria: Record<string, unknown>) => {
+  if (typeof criteria.email === "string") {
+    const user = users.get(criteria.email);
+    return user ? [user] : [];
+  }
   const found = [...store.values()].find((row) => Object.entries(criteria).every(([key, value]) => row[key] === value));
   return found ? [found] : [];
 });
@@ -79,8 +84,18 @@ function hymn(id: string, extra: Record<string, unknown> = {}): Row {
   };
 }
 
-function keeperCookie() {
-  return `hymn_session=${signSession({ email: "keeper@example.com", name: "Keeper" })}`;
+function keeperCookie(type = "WEB") {
+  const token = signSession({ email: "keeper@example.com", name: "Keeper" });
+  users.set("keeper@example.com", {
+    id: "user-1",
+    type,
+    firstname: "Keeper",
+    lastname: "",
+    enabled: 1,
+    email: "keeper@example.com",
+    hash: sessionHash(token),
+  });
+  return `hymn_session=${token}`;
 }
 
 function testApp(router: Router) {
@@ -92,6 +107,7 @@ function testApp(router: Router) {
 
 beforeEach(() => {
   store.clear();
+  users.clear();
   store.set("hymn1", hymn("hymn1"));
   putImage.mockClear();
 });
@@ -141,6 +157,14 @@ describe("hymn CRUD", () => {
 
     expect(response.status).toBe(401);
     expect(response.body.error).toBe("Sign in to change the library.");
+    expect(store.has("created-id")).toBe(false);
+  });
+
+  it("refuses a mobile session on the desk", async () => {
+    const response = await request(app).post("/api/hymns").set("Cookie", keeperCookie("MOBILE")).send(draft);
+
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe("This account is for the mobile app.");
     expect(store.has("created-id")).toBe(false);
   });
 

@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
 
 export const sessionCookieName = "hymn_session";
@@ -19,6 +19,10 @@ export function authSecret(): string {
     throw new Error("AUTH_SECRET must be at least 16 characters.");
   }
   return secret;
+}
+
+export function sessionHash(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
 }
 
 export function signSession(input: { email: string; name: string }, now = Date.now()): string {

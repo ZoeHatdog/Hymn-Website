@@ -14,6 +14,7 @@ interface ApiFailure {
 export type DeskUser = {
   email: string;
   name: string;
+  type: "WEB" | "MOBILE" | "INACTIVE" | "ADMIN";
 };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

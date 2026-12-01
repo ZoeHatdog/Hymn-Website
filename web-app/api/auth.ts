@@ -1,4 +1,14 @@
 import { Router } from "express";
+import {
+  accountDenial,
+  clientSurface,
+  denialMessage,
+  denialStatusCode,
+  endStoredSession,
+  googleDenial,
+  resolveRequestSession,
+  startSession,
+} from "./includes/auth/account.ts";
 import { checkLoginCode, issueLoginCode } from "./includes/auth/codes.ts";
 import { MailConfigError, sendLoginCode } from "./includes/auth/mail.ts";
 import {
@@ -8,11 +18,9 @@ import {
   oauthStateCookieName,
   oauthStateSetCookie,
   readCookie,
-  readRequestSession,
   safeEqual,
   sessionSetCookie,
   setCookies,
-  signSession,
 } from "./includes/auth/session.ts";
 
 const auth = Router();
@@ -21,21 +29,28 @@ const googleAuthUrl = "https://accounts.google.com/o/oauth2/v2/auth";
 const googleTokenUrl = "https://oauth2.googleapis.com/token";
 const googleUserUrl = "https://openidconnect.googleapis.com/v1/userinfo";
 
-auth.get("/session", (req, res) => {
+auth.get("/session", async (req, res) => {
   try {
-    const session = readRequestSession(req);
-    if (!session) {
-      res.status(401).json({ success: false, error: "Sign in to open the desk." });
+    const check = await resolveRequestSession(req, "WEB");
+    if (!check.ok) {
+      const status = check.reason === "none" || check.reason === "revoked" ? 401 : denialStatusCode(check.reason);
+      const error = check.reason === "none" || check.reason === "revoked" ? "Sign in to open the desk." : denialMessage(check.reason, "WEB");
+      res.status(status).json({ success: false, error });
       return;
     }
-    res.json({ success: true, data: publicSession(session.email, session.name) });
+    res.json({ success: true, data: publicSession(check.session.email, check.session.name, check.session.type) });
   } catch (error) {
     console.error(error);
     res.status(500).json({ success: false, error: "Sign-in is not configured." });
   }
 });
 
-auth.post("/logout", (_req, res) => {
+auth.post("/logout", async (req, res) => {
+  try {
+    await endStoredSession(req);
+  } catch (error) {
+    console.error(error);
+  }
   setCookies(res, [clearSessionCookie()]);
   res.json({ success: true, data: {} });
 });
@@ -52,6 +67,13 @@ auth.post("/code", async (req, res) => {
   }
 
   try {
+    const surface = clientSurface(req.body?.client);
+    const blocked = await accountDenial(email, surface);
+    if (blocked) {
+      res.status(denialStatusCode(blocked)).json({ success: false, error: denialMessage(blocked, surface) });
+      return;
+    }
+
     const issued = issueLoginCode(email);
     if ("error" in issued) {
       res.status(429).json({ success: false, error: "A code was just sent. Wait a minute before asking again." });
@@ -73,7 +95,7 @@ auth.post("/code", async (req, res) => {
   }
 });
 
-auth.post("/code/verify", (req, res) => {
+auth.post("/code/verify", async (req, res) => {
   const email = normalizeEmail(req.body?.email);
   const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
   if (!email || !/^\d{6}$/.test(code)) {
@@ -96,9 +118,15 @@ auth.post("/code/verify", (req, res) => {
       return;
     }
 
-    const name = email.split("@")[0] || email;
-    setCookies(res, [sessionSetCookie(signSession({ email, name }))]);
-    res.json({ success: true, data: publicSession(email, name) });
+    const surface = clientSurface(req.body?.client);
+    const opened = await startSession(email, email.split("@")[0] || email, surface);
+    if ("error" in opened) {
+      res.status(denialStatusCode(opened.error)).json({ success: false, error: denialMessage(opened.error, surface) });
+      return;
+    }
+
+    setCookies(res, [sessionSetCookie(opened.token)]);
+    res.json({ success: true, data: publicSession(opened.session.email, opened.session.name, opened.session.type) });
   } catch (error) {
     console.error(error);
     res.status(500).json({ success: false, error: "Sign-in is not configured." });
@@ -156,8 +184,12 @@ auth.get("/google/callback", async (req, res) => {
       return;
     }
 
-    const name = profile.name || profile.email.split("@")[0] || profile.email;
-    setCookies(res, [sessionSetCookie(signSession({ email: profile.email, name }))]);
+    const opened = await startSession(profile.email, profile.name || profile.email.split("@")[0] || profile.email, "WEB");
+    if ("error" in opened) {
+      res.redirect(`/login?error=${googleDenial(opened.error)}`);
+      return;
+    }
+    setCookies(res, [sessionSetCookie(opened.token)]);
     res.redirect("/");
   } catch (error) {
     console.error(error);
@@ -171,8 +203,8 @@ function isAuthConfigError(error: unknown): boolean {
   return error instanceof Error && error.message.includes("AUTH_SECRET");
 }
 
-function publicSession(email: string, name: string) {
-  return { email, name };
+function publicSession(email: string, name: string, type: "WEB" | "MOBILE" | "INACTIVE" | "ADMIN") {
+  return { email, name, type };
 }
 
 function normalizeEmail(value: unknown): string | null {

@@ -10,6 +10,8 @@ const googleErrors: Record<string, string> = {
   google_email: "Google did not share an email address.",
   google_unverified: "That Google email is not verified.",
   google_not_allowed: "That email is not on the desk.",
+  google_locked: "This account is locked.",
+  google_mobile: "This account is for the mobile app.",
   google_failed: "Google sign-in did not complete. Try again.",
 };
 
