@@ -155,9 +155,11 @@ export function LoginPage() {
             </form>
 
             <p className="login-or">or</p>
+            {/*}
             <a className="btn btn-quiet btn-block" href="/api/auth/google">
               Continue with Google
             </a>
+            */}
           </>
         )}
       </main>
