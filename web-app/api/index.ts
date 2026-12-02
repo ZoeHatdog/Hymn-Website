@@ -10,15 +10,16 @@ dotenv.config({ path: '../.env' });
 goodCursor.init();
 
 const app = express();
-const port = process.env.PORT || 3000;
+const port =3001;
 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 
-app.listen(port, () => {
-    console.log(`Server is running on port ${port}`);
+app.listen(port, 'localhost', () => {
+    console.log(`Server is running on http://localhost:${port}`);
     });
+
 
 app.use((req: Request, res: Response, next: NextFunction) => {
     const started = Date.now();
